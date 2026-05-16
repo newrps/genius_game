@@ -4,8 +4,41 @@
   import { onMount, onDestroy } from 'svelte';
   import { gameById } from '$lib/games';
   import SetGame from '$lib/games/set/Set.svelte';
+  import SetMulti from '$lib/games/set/SetMulti.svelte';
+  import BlackWhite from '$lib/games/black-white/BlackWhite.svelte';
+  import Dobutsu from '$lib/games/dobutsu/Dobutsu.svelte';
+  import IndianPoker from '$lib/games/indian-poker/IndianPoker.svelte';
+  import Openpath from '$lib/games/openpath/Openpath.svelte';
+  import Rps from '$lib/games/rps/Rps.svelte';
+  import NumGuess from '$lib/games/numguess/NumGuess.svelte';
+  import Quattro from '$lib/games/quattro/Quattro.svelte';
+  import Smt from '$lib/games/smt/Smt.svelte';
+  import { createBotWs } from '$lib/botWs';
+  import { getBotStrategy, supportsDifficulty, type Difficulty } from '$lib/bots';
 
   $: meta = gameById($page.params.game);
+  // 솔로 탭에 들어갈 때마다 새로운 botWs 생성
+  let soloWs: ReturnType<typeof createBotWs> | null = null;
+  let difficulty: Difficulty = 'medium';
+  let soloKey = 0; // 다시 시작 시 컴포넌트 강제 재마운트
+  $: if (meta && modeTab === 'solo' && meta.id !== 'set') {
+    if (!soloWs) {
+      const strat = getBotStrategy(meta.id, difficulty);
+      if (strat) soloWs = createBotWs(meta.id, strat);
+    }
+  }
+  $: if (modeTab === 'multi' && soloWs) {
+    soloWs.close();
+    soloWs = null;
+  }
+  function restartSolo() {
+    if (soloWs) { soloWs.close(); soloWs = null; }
+    soloKey += 1;
+    if (meta) {
+      const strat = getBotStrategy(meta.id, difficulty);
+      if (strat) soloWs = createBotWs(meta.id, strat);
+    }
+  }
 
   let creating = false;
   let createError = '';
@@ -13,9 +46,10 @@
   let rooms: { id: string; game: string; capacity: number; players: { id: string; name: string }[] }[] = [];
   let loadingRooms = true;
   let pollT: ReturnType<typeof setInterval> | null = null;
+  let modeTab: 'solo' | 'multi' = 'solo';
 
   async function loadRooms() {
-    if (!meta || meta.mode !== 'multi') return;
+    if (!meta || meta.mode === 'solo') return;
     try {
       const r = await fetch(`/api/rooms?game=${meta.id}`);
       if (r.ok) rooms = await r.json();
@@ -23,7 +57,7 @@
     loadingRooms = false;
   }
 
-  $: if (meta && meta.mode === 'multi') {
+  $: if (meta && meta.mode !== 'solo') {
     loadRooms();
   }
 
@@ -60,6 +94,17 @@
   }
 </script>
 
+<svelte:head>
+  {#if meta}
+    <title>{meta.name} — Ps 지니어스 두뇌 게임</title>
+    <meta name="description" content={meta.desc} />
+    <link rel="canonical" href={`https://aaa.zam.kr/play/${meta.id}`} />
+    <meta property="og:title" content={`${meta.name} — Ps 지니어스`} />
+    <meta property="og:description" content={meta.desc} />
+    <meta property="og:url" content={`https://aaa.zam.kr/play/${meta.id}`} />
+  {/if}
+</svelte:head>
+
 <main>
   <a class="back" href="/">← 게임 목록</a>
 
@@ -75,7 +120,96 @@
       <p class="tagline">{meta.tagline}</p>
     </header>
 
-    {#if meta.id === 'set' && meta.status === 'ready'}
+    {#if meta.status === 'ready' && meta.mode === 'both'}
+      <div class="tabs">
+        <button class:active={modeTab === 'solo'} on:click={() => (modeTab = 'solo')}>🤖 솔로 (봇 대전)</button>
+        <button class:active={modeTab === 'multi'} on:click={() => (modeTab = 'multi')}>👥 친구와 (멀티)</button>
+      </div>
+      {#if modeTab === 'solo'}
+        {#if meta.id !== 'set'}
+          <div class="diff-bar">
+            {#if supportsDifficulty(meta.id)}
+              <span class="lbl">난이도</span>
+              {#each ['easy', 'medium', 'hard'] as d}
+                <button
+                  class="diff-btn"
+                  class:active={difficulty === d}
+                  on:click={() => { difficulty = d; restartSolo(); }}
+                >
+                  {d === 'easy' ? '쉬움' : d === 'medium' ? '보통' : '어려움'}
+                </button>
+              {/each}
+            {/if}
+            <button class="diff-btn restart" on:click={restartSolo}>↻ 새 판</button>
+          </div>
+        {/if}
+        {#if meta.id === 'set'}
+          <SetGame />
+        {:else if soloWs}
+          {#key soloKey}
+          {#if meta.id === 'black-white'}
+            <BlackWhite ws={soloWs} you="me" players={[{id:'me',name:'나',joined_at:1},{id:'bot',name:'봇',joined_at:2}]} />
+          {:else if meta.id === 'dobutsu'}
+            <Dobutsu ws={soloWs} you="me" players={[{id:'me',name:'나',joined_at:1},{id:'bot',name:'봇',joined_at:2}]} />
+          {:else if meta.id === 'indian-poker'}
+            <IndianPoker ws={soloWs} you="me" players={[{id:'me',name:'나',joined_at:1},{id:'bot',name:'봇',joined_at:2}]} />
+          {:else if meta.id === 'openpath'}
+            <Openpath ws={soloWs} you="me" players={[{id:'me',name:'나',joined_at:1},{id:'bot',name:'봇',joined_at:2}]} />
+          {:else if meta.id === 'rps'}
+            <Rps ws={soloWs} you="me" players={[{id:'me',name:'나',joined_at:1},{id:'bot',name:'봇',joined_at:2}]} />
+          {:else if meta.id === 'numguess'}
+            <NumGuess ws={soloWs} you="me" players={[{id:'me',name:'나',joined_at:1},{id:'bot',name:'봇',joined_at:2}]} />
+          {:else if meta.id === 'quattro'}
+            <Quattro ws={soloWs} you="me" players={[{id:'me',name:'나',joined_at:1},{id:'bot',name:'봇',joined_at:2}]} />
+          {:else if meta.id === 'smt'}
+            <Smt ws={soloWs} you="me" players={[{id:'me',name:'나',joined_at:1},{id:'bot',name:'봇',joined_at:2}]} />
+          {/if}
+          {/key}
+        {/if}
+      {:else}
+        <section class="actions">
+          <div class="multi-actions">
+            <button class="play-btn" style="--accent: {meta.accent}" on:click={createRoom} disabled={creating}>
+              {creating ? '만드는 중…' : '방 만들기'}
+            </button>
+            <div class="join">
+              <input
+                type="text"
+                placeholder="입장 코드"
+                bind:value={joinId}
+                on:keydown={(e) => e.key === 'Enter' && joinRoom()}
+                maxlength="10"
+              />
+              <button class="play-btn outline" on:click={joinRoom} disabled={!joinId.trim()}>참가</button>
+            </div>
+          </div>
+          {#if createError}<p class="err">{createError}</p>{/if}
+        </section>
+        <section class="rooms">
+          <h3>열린 방 <span class="cnt">{rooms.length}</span></h3>
+          {#if loadingRooms}
+            <p class="dim">불러오는 중…</p>
+          {:else if rooms.length === 0}
+            <p class="dim">현재 열린 방이 없어요. "방 만들기"로 새 방을 만들어 보세요.</p>
+          {:else}
+            <ul>
+              {#each rooms as r}
+                {@const full = r.players.length >= r.capacity}
+                <li>
+                  <a class="room-item" class:full href={full ? null : `/room/${r.id}`}>
+                    <span class="code">#{r.id}</span>
+                    <span class="meta">
+                      <span class="cap">{r.players.length} / {r.capacity}</span>
+                      {#if full}<span class="badge">가득참</span>{:else}<span class="badge open">참가 가능</span>{/if}
+                    </span>
+                  </a>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </section>
+      {/if}
+    {:else if meta.id === 'set' && meta.status === 'ready'}
       <SetGame />
     {:else if meta.status === 'ready' && meta.mode === 'multi'}
       <section class="rules">
@@ -164,6 +298,60 @@
   }
   .rules h3 { margin: 0 0 8px; color: #c0c8d2; font-size: 14px; }
   .rules p { margin: 0; color: #e8edf3; line-height: 1.6; }
+
+  .tabs {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 14px;
+    background: rgba(255,255,255,0.03);
+    padding: 4px;
+    border-radius: 10px;
+  }
+  .tabs button {
+    flex: 1;
+    background: transparent;
+    color: #c0c8d2;
+    border: none;
+    border-radius: 8px;
+    padding: 10px 12px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 600;
+    transition: background 0.1s;
+  }
+  .tabs button:hover { background: rgba(255,255,255,0.05); }
+  .tabs button.active {
+    background: rgba(255,138,0,0.2);
+    color: #ffd166;
+  }
+
+  .diff-bar {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    background: rgba(255,255,255,0.03);
+    padding: 8px 12px;
+    border-radius: 10px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }
+  .diff-bar .lbl { color: #8895a3; font-size: 12px; margin-right: 4px; }
+  .diff-btn {
+    background: rgba(255,255,255,0.06);
+    color: #c0c8d2;
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 8px;
+    padding: 6px 12px;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .diff-btn:hover { background: rgba(255,255,255,0.1); }
+  .diff-btn.active {
+    background: var(--accent, #ffd166);
+    color: #0a0d11;
+    border-color: var(--accent, #ffd166);
+  }
+  .diff-btn.restart { margin-left: auto; }
 
   .actions { text-align: center; margin-top: 20px; }
   .play-btn {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import type { GameWs, Player, WsMsg } from '$lib/ws';
+  import { sndClick, sndDeclare, sndCorrect, sndWrong, sndEnd } from '$lib/sound';
 
   export let ws: GameWs;
   export let you: string;
@@ -51,6 +52,7 @@
     if (phase !== 'pick' || mySelection !== null) return;
     mySelection = t;
     myCommitted = true;
+    sndClick();
     ws.send({ type: 'bw_commit', round: roundNum });
     if (oppCommitted) revealMine();
   }
@@ -73,11 +75,14 @@
     if (mine > oppTile) {
       winner = you;
       myWins += 1;
+      sndCorrect();
     } else if (mine < oppTile) {
       winner = opp?.id ?? null;
       oppWins += 1;
+      sndWrong();
     } else {
       draws += 1;
+      sndDeclare();
     }
     lastRound = { mine, opp: oppTile, winner };
     phase = 'reveal';
@@ -107,6 +112,7 @@
       roundNum += 1;
       if (roundNum > 9) {
         phase = 'done';
+        setTimeout(() => sndEnd(), 200);
       } else {
         phase = 'pick';
       }
@@ -204,7 +210,7 @@
     <div class="reveal-row">
       <div class="reveal me">
         {#if mySelection !== null && (phase === 'reveal' || (myCommitted && oppCommitted))}
-          <div class="big-tile shown" class:black={mySelection < 5} class:white={mySelection >= 5}>
+          <div class="big-tile shown" class:black={mySelection % 2 === 0} class:white={mySelection % 2 !== 0}>
             {mySelection}
           </div>
         {:else if myCommitted}
@@ -216,7 +222,7 @@
       <div class="vs">VS</div>
       <div class="reveal opp">
         {#if lastRound && phase === 'reveal'}
-          <div class="big-tile shown" class:black={lastRound.opp < 5} class:white={lastRound.opp >= 5}>
+          <div class="big-tile shown" class:black={lastRound.opp % 2 === 0} class:white={lastRound.opp % 2 !== 0}>
             {lastRound.opp}
           </div>
         {:else if oppCommitted}
@@ -231,7 +237,7 @@
       <div class="opp-used">
         <span class="lbl">상대 사용:</span>
         {#each (usedByPlayer[opp.id] ?? []).slice().sort((a, b) => a - b) as t}
-          <span class="used-tile" class:black={t < 5} class:white={t >= 5}>{t}</span>
+          <span class="used-tile" class:black={t % 2 === 0} class:white={t % 2 !== 0}>{t}</span>
         {/each}
       </div>
     {/if}
@@ -244,8 +250,8 @@
           {@const isMine = mySelection === t}
           <button
             class="tile"
-            class:black={t < 5}
-            class:white={t >= 5}
+            class:black={t % 2 === 0}
+            class:white={t % 2 !== 0}
             class:gone={!have}
             class:picked={isMine}
             disabled={!have || phase !== 'pick' || mySelection !== null}
@@ -273,7 +279,7 @@
         <li>각자 0~8 숫자 타일 9장</li>
         <li>매 라운드 1장씩 동시 공개 — 큰 숫자 승, 같으면 무승부</li>
         <li>사용한 타일은 재사용 불가</li>
-        <li>0~4 검정, 5~8 흰색 (시각적 구분)</li>
+        <li>짝수(0·2·4·6·8) 검정, 홀수(1·3·5·7) 흰색</li>
         <li>9라운드 후 더 많이 이긴 쪽 승</li>
       </ul>
     </details>

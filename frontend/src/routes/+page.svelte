@@ -2,6 +2,12 @@
   import { GAMES } from '$lib/games';
 </script>
 
+<svelte:head>
+  <title>Ps 지니어스 — 무료 두뇌 게임 5종 (결!합!·흑과 백·십이장기·인디언 홀덤·장기말)</title>
+  <meta name="description" content="브라우저에서 무료로 즐기는 두뇌 게임 5종. 솔로(봇 대전) + 친구와 실시간 매칭. 더 지니어스 스타일 게임 모음." />
+  <link rel="canonical" href="https://aaa.zam.kr/" />
+</svelte:head>
+
 <main>
   <header>
     <h1>🧠 Ps 지니어스</h1>

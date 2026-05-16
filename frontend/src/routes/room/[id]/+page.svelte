@@ -7,6 +7,11 @@
   import Dobutsu from '$lib/games/dobutsu/Dobutsu.svelte';
   import IndianPoker from '$lib/games/indian-poker/IndianPoker.svelte';
   import Openpath from '$lib/games/openpath/Openpath.svelte';
+  import SetMulti from '$lib/games/set/SetMulti.svelte';
+  import Rps from '$lib/games/rps/Rps.svelte';
+  import NumGuess from '$lib/games/numguess/NumGuess.svelte';
+  import Quattro from '$lib/games/quattro/Quattro.svelte';
+  import Smt from '$lib/games/smt/Smt.svelte';
 
   let ws: GameWs | null = null;
   let copied = false;
@@ -84,6 +89,16 @@
           <IndianPoker {ws} you={$state.you} players={$state.players} capacity={room.capacity} />
         {:else if room.game === 'openpath'}
           <Openpath {ws} you={$state.you} players={$state.players} capacity={room.capacity} />
+        {:else if room.game === 'set'}
+          <SetMulti {ws} you={$state.you} players={$state.players} />
+        {:else if room.game === 'rps'}
+          <Rps {ws} you={$state.you} players={$state.players} />
+        {:else if room.game === 'numguess'}
+          <NumGuess {ws} you={$state.you} players={$state.players} />
+        {:else if room.game === 'quattro'}
+          <Quattro {ws} you={$state.you} players={$state.players} />
+        {:else if room.game === 'smt'}
+          <Smt {ws} you={$state.you} players={$state.players} />
         {:else}
           <div class="placeholder">
             <p>{meta?.name ?? room.game} 게임은 준비중입니다 🛠️</p>

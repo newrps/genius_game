@@ -5,6 +5,7 @@
   // - 모두 베팅 끝나면 공개. 최고 카드 승, 폴더는 베팅 회수 X
   import { onDestroy } from 'svelte';
   import type { GameWs, Player, WsMsg } from '$lib/ws';
+  import { sndClick, sndDeclare, sndCorrect, sndWrong, sndBonus, sndEnd } from '$lib/sound';
 
   export let ws: GameWs;
   export let you: string;
@@ -48,13 +49,11 @@
   }
 
   $: ready = players.length >= 2;
-  $: dealer = players.length > 0 ? [...players].sort((a, b) => a.id.localeCompare(b.id))[0].id : '';
+  // dealer = 가장 먼저 입장한 사람 (joined_at 오름차순)
+  $: dealer = players.length > 0
+    ? [...players].sort((a, b) => (a.joined_at ?? 0) - (b.joined_at ?? 0))[0].id
+    : '';
   $: iAmDealer = dealer === you;
-
-  // Game start: dealer initiates
-  $: if (ready && round.phase === 'wait' && iAmDealer) {
-    setTimeout(() => startRound(), 500);
-  }
 
   function startRound() {
     if (!iAmDealer) return;
@@ -70,6 +69,7 @@
 
   function handleMsg(msg: WsMsg) {
     if (msg.type === 'ip_deal') {
+      sndDeclare();
       const cards = { ...msg.cards };
       const chips = { ...msg.chips };
       // 모든 플레이어가 1칩씩 ante
@@ -98,6 +98,9 @@
     } else if (msg.type === 'ip_action') {
       const actor = msg.from;
       if (round.phase !== 'bet' || round.turn !== actor) return;
+      if (msg.action === 'fold') sndWrong();
+      else if (msg.action === 'raise') sndDeclare();
+      else sndClick();
       const newBets = { ...round.bets };
       const newFolded = { ...round.folded };
       const newChips = { ...round.chips };
@@ -144,6 +147,9 @@
       // dealer가 결과 확정 후 모든 플레이어 카드 공개
       const winner = msg.winner;
       const pot = msg.pot;
+      if (winner === you) sndBonus();
+      else if (winner) sndWrong();
+      else sndDeclare();
       const newChips = { ...round.chips };
       if (winner) newChips[winner] = (newChips[winner] ?? 0) + pot;
       lastResult = { winner, cards: round.cards, pot };
@@ -154,6 +160,7 @@
         const eliminated = round.order.filter((id) => (newChips[id] ?? 0) <= 0);
         if (eliminated.length >= round.order.length - 1) {
           round = { ...round, phase: 'gameover' };
+          setTimeout(() => sndEnd(), 200);
         } else {
           round = { ...round, phase: 'between' };
           if (iAmDealer) setTimeout(() => startRound(), 1500);
@@ -239,7 +246,18 @@
     <div class="waiting">
       <div class="spin">🎴</div>
       <p>플레이어 입장 대기 중…</p>
-      <p class="hint">2~5인 가능. 모두 입장하면 자동 시작.</p>
+      <p class="hint">2~5인 가능. 방 코드 공유 → 모두 입장 → 진행자가 시작</p>
+    </div>
+  {:else if round.phase === 'wait'}
+    <div class="waiting">
+      <div class="spin">🎴</div>
+      <p>플레이어 {players.length}명 입장 완료</p>
+      {#if iAmDealer}
+        <button class="primary start-btn" on:click={startRound}>게임 시작</button>
+        <p class="hint">진행자(첫 입장자)만 시작 가능</p>
+      {:else}
+        <p class="hint">진행자가 시작할 때까지 대기 중…</p>
+      {/if}
     </div>
   {:else}
     <div class="topbar">
@@ -346,7 +364,20 @@
   .ip { max-width: 720px; margin: 0 auto; }
   .waiting { text-align: center; padding: 60px 20px; background: rgba(255,255,255,0.04); border-radius: 14px; }
   .waiting .spin { font-size: 36px; }
-  .waiting .hint { font-size: 12px; color: #8895a3; }
+  .waiting .hint { font-size: 12px; color: #8895a3; margin-top: 6px; }
+  .start-btn {
+    background: linear-gradient(135deg, #ff6b9d, #c2185b);
+    color: #fff;
+    border: none;
+    border-radius: 12px;
+    padding: 14px 36px;
+    font-size: 18px;
+    font-weight: 800;
+    cursor: pointer;
+    margin: 14px 0 4px;
+    box-shadow: 0 4px 14px rgba(255,107,157,0.4);
+  }
+  .start-btn:hover { transform: translateY(-2px); }
 
   .topbar {
     display: flex;

@@ -8,6 +8,7 @@
   // - 합계 높은 쪽 승, 같으면 무승부
   import { onDestroy } from 'svelte';
   import type { GameWs, Player, WsMsg } from '$lib/ws';
+  import { sndClick, sndCorrect, sndWrong, sndBonus, sndEnd } from '$lib/sound';
 
   export let ws: GameWs;
   export let you: string;
@@ -45,7 +46,7 @@
 
   $: ready = players.length >= 2;
   $: myOwner = (() => {
-    const sorted = [...players].sort((a, b) => a.id.localeCompare(b.id));
+    const sorted = [...players].sort((a, b) => (a.joined_at ?? 0) - (b.joined_at ?? 0));
     const idx = sorted.findIndex((p) => p.id === you);
     return (idx === 0 ? 0 : 1) as Owner;
   })();
@@ -115,6 +116,9 @@
     const newScores = [...scores] as [number, number];
     newScores[mover] += cells[r][c];
     scores = newScores;
+    // 점수 칸이 클수록 높은 톤
+    if (cells[r][c] >= 4) sndCorrect();
+    else sndClick();
     const newPos = [...positions] as [number, number][];
     newPos[mover] = [r, c];
     positions = newPos;
@@ -151,6 +155,11 @@
     if (scores[0] > scores[1]) winner = 0;
     else if (scores[1] > scores[0]) winner = 1;
     else winner = null;
+    setTimeout(() => {
+      if (winner === myOwner) sndBonus();
+      else if (winner !== null) sndWrong();
+      sndEnd();
+    }, 200);
     winReason =
       winner === null ? `${scores[0]} : ${scores[1]} 무승부` : `${scores[0]} : ${scores[1]} ${winner === myOwner ? '승리' : '패배'}`;
   }

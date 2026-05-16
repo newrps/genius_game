@@ -11,6 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, RwLock};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -27,12 +28,16 @@ struct Room {
     capacity: u8,
     tx: broadcast::Sender<String>,
     players: RwLock<HashMap<String, PlayerInfo>>,
+    created_at: Instant,
+    last_empty_since: RwLock<Option<Instant>>,
 }
 
 #[derive(Serialize, Clone, Debug)]
 struct PlayerInfo {
     id: String,
     name: String,
+    /// 입장 시각 (Unix epoch millis) — dealer 결정에 사용
+    joined_at: u64,
     last_state: Option<serde_json::Value>,
 }
 
@@ -88,6 +93,12 @@ async fn main() -> anyhow::Result<()> {
         rooms: Arc::new(RwLock::new(HashMap::new())),
     });
 
+    // 빈 방 GC: 90초 이상 비어있던 방 제거
+    {
+        let s = state.clone();
+        tokio::spawn(cleanup_loop(s));
+    }
+
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
@@ -121,7 +132,11 @@ async fn list_rooms(
                 continue;
             }
         }
-        let players = room.players.read().await.values().cloned().collect();
+        let players: Vec<PlayerInfo> = room.players.read().await.values().cloned().collect();
+        // 사람 없는 방은 목록에서 숨김
+        if players.is_empty() {
+            continue;
+        }
         out.push(room.snapshot(players));
     }
     Json(out)
@@ -137,6 +152,7 @@ async fn create_room(
     let id = nanoid::nanoid!(6);
     let seed: u64 = rand_u64();
     let (tx, _) = broadcast::channel(256);
+    let now = Instant::now();
     let room = Arc::new(Room {
         id: id.clone(),
         game: req.game.clone(),
@@ -144,6 +160,8 @@ async fn create_room(
         capacity: req.capacity.unwrap_or(2).clamp(2, 8),
         tx,
         players: RwLock::new(HashMap::new()),
+        created_at: now,
+        last_empty_since: RwLock::new(Some(now)),
     });
     state.rooms.write().await.insert(id.clone(), room.clone());
     tracing::info!("room created: {id} game={} seed={seed}", req.game);
@@ -183,6 +201,10 @@ async fn handle_ws(socket: WebSocket, room_id: String, state: Arc<AppState>) {
     let player_id = nanoid::nanoid!(8);
     let player_name = format!("Player-{}", &player_id[..4]);
 
+    let joined_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
     {
         let mut p = room.players.write().await;
         p.insert(
@@ -190,10 +212,13 @@ async fn handle_ws(socket: WebSocket, room_id: String, state: Arc<AppState>) {
             PlayerInfo {
                 id: player_id.clone(),
                 name: player_name.clone(),
+                joined_at,
                 last_state: None,
             },
         );
     }
+    // 사람이 들어왔으니 empty 타이머 해제
+    *room.last_empty_since.write().await = None;
 
     let players = room.players.read().await.values().cloned().collect::<Vec<_>>();
     let welcome = serde_json::json!({
@@ -206,7 +231,7 @@ async fn handle_ws(socket: WebSocket, room_id: String, state: Arc<AppState>) {
 
     let join_msg = serde_json::json!({
         "type": "join",
-        "player": { "id": player_id, "name": player_name },
+        "player": { "id": player_id, "name": player_name, "joined_at": joined_at },
     });
     let _ = room.tx.send(join_msg.to_string());
 
@@ -254,21 +279,48 @@ async fn handle_ws(socket: WebSocket, room_id: String, state: Arc<AppState>) {
         _ = (&mut recv_task) => send_task.abort(),
     }
 
-    {
+    let now_empty = {
         let mut p = room.players.write().await;
         p.remove(&player_id);
-    }
+        p.is_empty()
+    };
     let leave_msg = serde_json::json!({
         "type": "leave",
         "player": { "id": player_id, "name": player_name },
     });
     let _ = room.tx.send(leave_msg.to_string());
 
-    let mut rooms = state.rooms.write().await;
-    if let Some(r) = rooms.get(&room_id) {
-        if r.players.read().await.is_empty() {
-            rooms.remove(&room_id);
-            tracing::info!("room {room_id} emptied — removed");
+    if now_empty {
+        *room.last_empty_since.write().await = Some(Instant::now());
+        // 즉시 삭제 X — 90초 grace 동안 재연결(새로고침) 가능. GC가 그 후 정리.
+    }
+}
+
+async fn cleanup_loop(state: Arc<AppState>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(30));
+    tick.tick().await; // 첫 즉시 발화 소비
+    loop {
+        tick.tick().await;
+        let mut to_remove = Vec::new();
+        {
+            let r = state.rooms.read().await;
+            for (id, room) in r.iter() {
+                let n = room.players.read().await.len();
+                if n > 0 {
+                    continue;
+                }
+                let empty_since = room.last_empty_since.read().await.unwrap_or(room.created_at);
+                if empty_since.elapsed() > Duration::from_secs(90) {
+                    to_remove.push(id.clone());
+                }
+            }
+        }
+        if !to_remove.is_empty() {
+            let mut w = state.rooms.write().await;
+            for id in &to_remove {
+                w.remove(id);
+            }
+            tracing::info!("GC removed {} empty rooms", to_remove.len());
         }
     }
 }

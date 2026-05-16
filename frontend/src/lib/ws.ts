@@ -1,6 +1,6 @@
 import { writable, type Writable } from 'svelte/store';
 
-export type Player = { id: string; name: string };
+export type Player = { id: string; name: string; joined_at?: number };
 export type RoomInfo = {
   id: string;
   game: string;

@@ -112,6 +112,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import type { GameWs, Player, WsMsg } from '$lib/ws';
+  import { sndClick, sndDeclare, sndCorrect, sndWrong, sndBonus, sndEnd } from '$lib/sound';
 
   export let ws: GameWs;
   export let you: string;
@@ -125,7 +126,7 @@
   let winReason: string = '';
   // 내 진영: 첫 입장자 = 0, 두 번째 = 1
   $: myOwner = (() => {
-    const sorted = [...players].sort((a, b) => a.id.localeCompare(b.id));
+    const sorted = [...players].sort((a, b) => (a.joined_at ?? 0) - (b.joined_at ?? 0));
     const idx = sorted.findIndex((p) => p.id === you);
     return (idx === 0 ? 0 : 1) as Owner;
   })();
@@ -192,11 +193,14 @@
   }
 
   function afterMove(mover: Owner, _toR: number, _toC: number, captured: Cell) {
+    if (captured) sndDeclare(); else sndClick();
     // 사자 잡기 승리
     if (captured && captured.kind === 'L') {
       winner = mover;
       winReason = '사자 잡음!';
       showToast(mover === myOwner ? '🦁 잡았다! 승리!' : '😔 사자 잡혀 패배', mover === myOwner ? 'good' : 'bad');
+      setTimeout(() => mover === myOwner ? sndBonus() : sndWrong(), 200);
+      setTimeout(() => sndEnd(), 600);
       return;
     }
     // Try 룰: 사자가 상대 진영 끝줄에 도달 + 그 위치에서 공격받지 않으면 승리
@@ -209,6 +213,8 @@
           winner = mover;
           winReason = '사자 끝줄 도달 (Try)';
           showToast(mover === myOwner ? '🏁 Try 성공! 승리!' : '😔 상대 Try 성공', mover === myOwner ? 'good' : 'bad');
+          setTimeout(() => mover === myOwner ? sndBonus() : sndWrong(), 100);
+          setTimeout(() => sndEnd(), 600);
           return;
         }
       }

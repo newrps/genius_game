@@ -49,6 +49,7 @@
 
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
+  import { sndDeclare, sndGyul, sndCorrect, sndWrong, sndBonus, sndEnd, isMuted, setMuted } from '$lib/sound';
 
   type Phase = 'idle' | 'turn' | 'declared' | 'between' | 'done';
   type Side = 'me' | 'bot';
@@ -65,7 +66,8 @@
   let difficulty = 1; // 보통
 
   let deck: Card[] = [];
-  let board: Card[] = []; // 9장
+  let board: Card[] = []; // 9장 — 결이 선언될 때까지 그대로 유지
+  let foundHaps: Set<string> = new Set(); // 찾아낸 합 조합 (sorted "i,j,k")
   let scoreMe = 0;
   let scoreBot = 0;
   let turn: Side = 'me';
@@ -98,9 +100,14 @@
     return b;
   }
 
+  function hapKey(idx: number[]): string {
+    return [...idx].sort((a, b) => a - b).join(',');
+  }
+
   function start() {
     deck = shuffle(buildDeck());
     board = dealBoard();
+    foundHaps = new Set();
     scoreMe = 0;
     scoreBot = 0;
     turn = Math.random() < 0.5 ? 'me' : 'bot';
@@ -152,6 +159,7 @@
     timeLeft = DECLARE_SEC;
     selected = [];
     runTimer();
+    sndDeclare();
     showToast('합! 5초 안에 3장 선택', 'neutral');
   }
 
@@ -175,24 +183,27 @@
     if (tickT) clearInterval(tickT);
     lastResult = { side: turn, ok, cards };
     if (ok) {
-      if (turn === 'me') scoreMe += 1;
-      else scoreBot += 1;
-      showToast(`${turn === 'me' ? '나' : '봇'} 정답 +1`, 'good');
-      // 정답 카드 3장 새로 보충
-      const sortedDesc = [...cards].sort((x, y) => y - x);
-      const nb = board.slice();
-      for (const r of sortedDesc) nb.splice(r, 1);
-      while (nb.length < 9 && deck.length > 0) nb.push(deck.shift()!);
-      board = nb;
-      // 합 없으면 보드 리셔플
-      if (!findAnyHap(board) && deck.length > 0) {
-        deck = shuffle([...deck, ...board]);
-        board = deck.splice(0, 9);
+      const key = hapKey(cards);
+      if (foundHaps.has(key)) {
+        // 이미 찾은 합 — 오답
+        if (turn === 'me') scoreMe = Math.max(0, scoreMe - 1);
+        else scoreBot = Math.max(0, scoreBot - 1);
+        showToast(`${turn === 'me' ? '나' : '봇'} 이미 찾은 합 −1`, 'bad');
+        lastResult = { side: turn, ok: false, cards };
+        sndWrong();
+      } else {
+        foundHaps = new Set([...foundHaps, key]);
+        if (turn === 'me') scoreMe += 1;
+        else scoreBot += 1;
+        showToast(`${turn === 'me' ? '나' : '봇'} 정답 +1 (${foundHaps.size}개째)`, 'good');
+        sndCorrect();
       }
+      // 카드는 보드에 그대로 — 결 선언 전까지 유지
     } else {
-      if (turn === 'me') scoreMe -= 1;
-      else scoreBot -= 1;
+      if (turn === 'me') scoreMe = Math.max(0, scoreMe - 1);
+      else scoreBot = Math.max(0, scoreBot - 1);
       showToast(`${turn === 'me' ? '나' : '봇'} 오답 −1`, 'bad');
+      sndWrong();
     }
     selected = [];
     phase = 'between';
@@ -200,6 +211,45 @@
       lastResult = null;
       nextTurn();
     }, 1400);
+  }
+
+  function declareGyul(actor: Side) {
+    if (phase !== 'turn' || turn !== actor) return;
+    if (tickT) clearInterval(tickT);
+    const all = allHaps(board);
+    const unfound = all.filter((h) => !foundHaps.has(hapKey(h)));
+    sndGyul();
+    if (unfound.length === 0) {
+      // 결 정답: +3, 새 9장으로 갈아치움 + foundHaps 초기화
+      if (actor === 'me') scoreMe += 3;
+      else scoreBot += 3;
+      showToast(`${actor === 'me' ? '나' : '봇'} 결! 정답 +3 (찾은 합 ${foundHaps.size}개)`, 'good');
+      setTimeout(() => sndBonus(), 250);
+      deck = shuffle([...deck, ...board]);
+      let nb = deck.splice(0, 9);
+      // 새 9장에 합 1개 이상 보장
+      let safety = 5;
+      while (!findAnyHap(nb) && deck.length > 0 && safety-- > 0) {
+        deck = shuffle([...deck, ...nb]);
+        nb = deck.splice(0, 9);
+      }
+      board = nb;
+      foundHaps = new Set();
+    } else {
+      // 결 오답: -1, 못 찾은 합 한 조합 노출
+      if (actor === 'me') scoreMe = Math.max(0, scoreMe - 1);
+      else scoreBot = Math.max(0, scoreBot - 1);
+      showToast(`${actor === 'me' ? '나' : '봇'} 결! 오답 −1 (남은 합 ${unfound.length}개)`, 'bad');
+      setTimeout(() => sndWrong(), 250);
+      highlight = unfound[0];
+      setTimeout(() => { highlight = []; }, 1500);
+    }
+    phase = 'between';
+    selected = [];
+    setTimeout(() => {
+      lastResult = null;
+      nextTurn();
+    }, 1700);
   }
 
   function nextTurn() {
@@ -216,13 +266,38 @@
     if (tickT) clearInterval(tickT);
     if (botT) clearTimeout(botT);
     phase = 'done';
+    setTimeout(() => sndEnd(), 200);
   }
 
   function scheduleBotMove() {
     if (botT) clearTimeout(botT);
     const conf = BOT_DIFFICULTY[difficulty];
-    const haps = allHaps(board);
-    const willFind = haps.length > 0 && Math.random() < conf.accuracy;
+    const all = allHaps(board);
+    const unfound = all.filter((h) => !foundHaps.has(hapKey(h)));
+
+    // 미발견 합 없음 → 결 선언 (정확도 따라 가끔 오인)
+    if (unfound.length === 0) {
+      if (Math.random() < conf.accuracy) {
+        const ms = conf.reactionMs[0];
+        botT = setTimeout(() => {
+          if (phase !== 'turn' || turn !== 'bot') return;
+          declareGyul('bot');
+        }, ms);
+        return;
+      }
+      // 못 알아채면 패스
+    }
+
+    const willFind = unfound.length > 0 && Math.random() < conf.accuracy;
+    // 미발견 합 있는데 가끔 결 오인 선언 (장난스러운 실수)
+    if (unfound.length > 0 && Math.random() < (1 - conf.accuracy) * 0.1) {
+      const ms = conf.reactionMs[0];
+      botT = setTimeout(() => {
+        if (phase !== 'turn' || turn !== 'bot') return;
+        declareGyul('bot');
+      }, ms);
+      return;
+    }
     if (!willFind) {
       // 패스 (시간초과까지 기다리지 않고 9~10초쯤 패스)
       const ms = conf.reactionMs[1] + 500;
@@ -247,19 +322,19 @@
       const submitMs = 1500 + Math.random() * 1500;
       botT = setTimeout(() => {
         if (phase !== 'declared' || turn !== 'bot') return;
-        const haps2 = allHaps(board);
+        const all2 = allHaps(board);
+        const unfound2 = all2.filter((h) => !foundHaps.has(hapKey(h)));
         let pickIdx: [number, number, number] | null = null;
-        // 정확도 한번 더 — 일부러 틀릴 수도
-        if (haps2.length > 0 && Math.random() < conf.accuracy) {
-          pickIdx = haps2[Math.floor(Math.random() * haps2.length)];
+        if (unfound2.length > 0 && Math.random() < conf.accuracy) {
+          pickIdx = unfound2[Math.floor(Math.random() * unfound2.length)];
         } else {
-          // 무작위 3장
-          const all = [...Array(board.length).keys()];
-          for (let i = all.length - 1; i > 0; i--) {
+          // 무작위 3장 (오답 또는 이미 찾은 합)
+          const idxs = [...Array(board.length).keys()];
+          for (let i = idxs.length - 1; i > 0; i--) {
             const j = Math.floor(Math.random() * (i + 1));
-            [all[i], all[j]] = [all[j], all[i]];
+            [idxs[i], idxs[j]] = [idxs[j], idxs[i]];
           }
-          pickIdx = [all[0], all[1], all[2]];
+          pickIdx = [idxs[0], idxs[1], idxs[2]];
         }
         highlight = pickIdx;
         setTimeout(() => {
@@ -309,14 +384,17 @@
       </div>
       <button class="primary" on:click={start}>게임 시작</button>
       <details class="rules">
-        <summary>룰 (지니어스 룰브레이커)</summary>
+        <summary>룰</summary>
         <ul>
           <li>카드 속성: <strong>모양 (원·삼각·사각)</strong>, <strong>도형색 (빨·노·파)</strong>, <strong>배경색 (검·회·백)</strong> — 27장</li>
           <li>보드에 9장 노출 (1~9번)</li>
-          <li>각 턴 10초 안에 "<strong>합!</strong>" 외치고 5초 안에 3장 선택</li>
-          <li>3장이 각 속성마다 <em>모두 같거나 모두 다르면</em> 합 → +1점</li>
-          <li>오답·시간초과 −1점, 미선언은 0점</li>
-          <li>총 10턴 (각 5턴)</li>
+          <li>턴마다 10초 안에 두 가지 외침 가능:
+            <ul>
+              <li>🟥 <strong>합!</strong> — 3장이 각 속성마다 모두 같거나 모두 다른 조합 → 5초 안에 3장 선택. 정답 +1, 오답 −1, 정답이면 3장 사라지고 새로 보충</li>
+              <li>🟦 <strong>결!</strong> — 9장 안에 합이 더 이상 없다고 선언. 정답 +3, 오답 −1 (다른 한 합 표시), 정답이면 9장 새로 깔림</li>
+            </ul>
+          </li>
+          <li>총 10턴 (각 5턴) 후 점수 높은 쪽 승</li>
         </ul>
       </details>
     </div>
@@ -327,7 +405,7 @@
         <div class="val">{scoreMe}</div>
       </div>
       <div class="middle">
-        <div class="round">{roundsDone}/{TOTAL_TURNS} 턴</div>
+        <div class="round">{roundsDone}/{TOTAL_TURNS} 턴 · 찾은 합 {foundHaps.size}</div>
         <div class="phase">
           {#if phase === 'turn'}
             {turn === 'me' ? '내 차례' : '봇 차례'}
@@ -353,6 +431,7 @@
       <div class="toast {toast.tone}">{toast.text}</div>
     {/if}
 
+    <div class="play-area">
     <div class="board">
       {#each board as card, i (card.id)}
         {@const isSel = selected.includes(i)}
@@ -383,9 +462,46 @@
       {/each}
     </div>
 
+    <aside class="found-panel">
+      <h4>찾은 합 <span class="cnt">{foundHaps.size}</span></h4>
+      {#if foundHaps.size === 0}
+        <p class="empty">아직 없음</p>
+      {:else}
+        <ul>
+          {#each [...foundHaps] as key, i}
+            {@const idxs = key.split(',').map(Number)}
+            <li>
+              <span class="idx">#{i + 1}</span>
+              {#each idxs as ix}
+                {@const c = board[ix]}
+                {#if c}
+                  <span class="mini" style="background: {BG_FILLS[c.bg]}; color: {c.bg === 2 ? '#333' : '#fff'};">
+                    <span class="mn">{ix + 1}</span>
+                    <svg viewBox="-50 -50 100 100" preserveAspectRatio="xMidYMid meet">
+                      {#if c.shape === 0}
+                        <circle cx="0" cy="0" r="35" fill={FG_COLORS[c.fg]} />
+                      {:else if c.shape === 1}
+                        <polygon points="0,-38 33,22 -33,22" fill={FG_COLORS[c.fg]} />
+                      {:else}
+                        <rect x="-32" y="-32" width="64" height="64" rx="4" fill={FG_COLORS[c.fg]} />
+                      {/if}
+                    </svg>
+                  </span>
+                {:else}
+                  <span class="mini missing">{ix + 1}</span>
+                {/if}
+              {/each}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </aside>
+    </div>
+
     <div class="controls">
       {#if phase === 'turn' && turn === 'me'}
         <button class="hap-btn" on:click={declareHap}>합! 외치기</button>
+        <button class="gyul-btn" on:click={() => declareGyul('me')}>결! (합 없음)</button>
       {:else if phase === 'declared' && turn === 'me'}
         <div class="prompt">3장 선택 ({selected.length}/3)</div>
       {:else if phase === 'turn' && turn === 'bot'}
@@ -500,10 +616,73 @@
     100% { transform: translateX(-50%) scale(1); opacity: 1; }
   }
 
+  .play-area {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 200px;
+    gap: 14px;
+    align-items: start;
+  }
   .board {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 10px;
+  }
+  .found-panel {
+    background: rgba(255,255,255,0.04);
+    border-radius: 12px;
+    padding: 12px 14px;
+    max-height: 480px;
+    overflow-y: auto;
+  }
+  .found-panel h4 {
+    margin: 0 0 10px;
+    font-size: 13px;
+    color: #c0c8d2;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .found-panel h4 .cnt {
+    background: #ff8a00;
+    color: #0a0d11;
+    font-size: 11px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-weight: 700;
+  }
+  .found-panel .empty { color: #6c7886; font-size: 12px; margin: 0; }
+  .found-panel ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+  .found-panel li {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px;
+    background: rgba(255,255,255,0.03);
+    border-radius: 8px;
+  }
+  .found-panel .idx { font-size: 11px; color: #8895a3; min-width: 24px; }
+  .found-panel .mini {
+    width: 36px;
+    height: 50px;
+    border-radius: 4px;
+    border: 1px solid rgba(0,0,0,0.4);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    overflow: hidden;
+  }
+  .found-panel .mini .mn {
+    position: absolute; top: 1px; left: 3px; font-size: 9px; font-weight: 700; opacity: 0.8;
+  }
+  .found-panel .mini svg { width: 65%; height: 70%; padding-top: 28%; }
+  .found-panel .mini.missing { background: rgba(255,255,255,0.05); color: #6c7886; }
+
+  @media (max-width: 720px) {
+    .play-area { grid-template-columns: 1fr; }
+    .found-panel { max-height: 200px; }
+    .found-panel ul { flex-direction: row; flex-wrap: wrap; }
   }
   .card {
     aspect-ratio: 1 / 1;
@@ -545,6 +724,20 @@
     transition: transform 0.1s;
   }
   .hap-btn:hover { transform: translateY(-2px); }
+  .gyul-btn {
+    background: linear-gradient(135deg, #66b3ff, #1e60c4);
+    color: #fff;
+    border: none;
+    border-radius: 12px;
+    padding: 14px 28px;
+    font-size: 16px;
+    font-weight: 800;
+    cursor: pointer;
+    margin-left: 8px;
+    box-shadow: 0 4px 14px rgba(102,179,255,0.35);
+    transition: transform 0.1s;
+  }
+  .gyul-btn:hover { transform: translateY(-2px); }
   .prompt { color: #c0c8d2; font-size: 14px; padding: 14px 0; }
 
   @media (max-width: 480px) {
